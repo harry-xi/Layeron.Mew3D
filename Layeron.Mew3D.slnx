@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Layeron.Mew3D.Sample/Layeron.Mew3D.Sample.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Layeron.Mew3D.Windows/Layeron.Mew3D.Windows.csproj" />
+    <Project Path="src/Layeron.Mew3D/Layeron.Mew3D.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Layeron.Mew3D.Test/Layeron.Mew3D.Test.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Layeron.Mew3D.Capture/Layeron.Mew3D.Capture.csproj" />
+  </Folder>
+</Solution>

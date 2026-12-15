@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.ppm
+artifacts/
+.artifacts/
+publish/
+TestResults/
+*.trx
+*.log

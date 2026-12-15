@@ -1,0 +1,11 @@
+<Project>
+
+  <PropertyGroup>
+    <!--
+      Every MewUI package (Core, platforms, backends) ships the same version, so one property keeps
+      the NuGet references in the projects below on matching bits.
+    -->
+    <MewUIVersion>0.23.0</MewUIVersion>
+  </PropertyGroup>
+
+</Project>
