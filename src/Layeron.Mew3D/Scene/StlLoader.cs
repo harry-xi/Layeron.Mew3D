@@ -51,6 +51,13 @@ public sealed class StlLoadOptions
     /// Gets or sets the normal storage format. The default, <see cref="MeshNormalFormat.Oct16"/>,
     /// keeps normals visually identical while using one third of the float stream's memory.
     /// </summary>
+    /// <summary>
+    /// Gets or sets the maximum number of bytes accepted from a stream. The default is 1 GiB
+    /// (<see cref="StlLoader.DefaultMaxInputBytes"/>). Streams larger than this are rejected before
+    /// being materialized or decoded, keeping malformed or huge inputs from exhausting memory.
+    /// </summary>
+    public long MaxInputBytes { get; set; } = StlLoader.DefaultMaxInputBytes;
+
     public MeshNormalFormat NormalFormat { get; set; } = MeshNormalFormat.Oct16;
 }
 
@@ -61,6 +68,9 @@ public sealed class StlLoadOptions
 /// </summary>
 public static class StlLoader
 {
+    /// <summary>Default maximum number of input bytes accepted by the stream overload of <see cref="Load(Stream, StlLoadOptions?, string?)"/>.</summary>
+    public const long DefaultMaxInputBytes = 1L << 30;
+
     private const int BinaryHeaderSize = 80;
     private const int BinaryTriangleSize = 50;
     private const int BinaryDataOffset = BinaryHeaderSize + sizeof(uint);
@@ -101,11 +111,38 @@ public static class StlLoader
         ArgumentNullException.ThrowIfNull(stream);
         options ??= new StlLoadOptions();
 
+        if (options.MaxInputBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxInputBytes must be positive.");
+        }
+
+        // Spans and strings are int-indexed, so never accept more than can be represented in memory.
+        long maxInputBytes = Math.Min(options.MaxInputBytes, int.MaxValue);
+
         if (!stream.CanSeek)
         {
             using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            return Load(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), options, name);
+            var chunk = new byte[64 * 1024];
+            long total = 0;
+            while (true)
+            {
+                int read = stream.Read(chunk, 0, chunk.Length);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+                if (total > maxInputBytes)
+                {
+                    throw new InvalidDataException(
+                        $"The STL stream exceeds the maximum supported input size of {maxInputBytes} bytes.");
+                }
+
+                buffer.Write(chunk, 0, read);
+            }
+
+            return Load(buffer.GetBuffer().AsSpan(0, (int)total), options, name);
         }
 
         long origin = stream.Position;
@@ -113,6 +150,12 @@ public static class StlLoader
         if (remaining <= 0)
         {
             throw new InvalidDataException("The STL data is empty.");
+        }
+
+        if (remaining > maxInputBytes)
+        {
+            throw new InvalidDataException(
+                $"The STL stream is {remaining} bytes, exceeding the maximum supported input size of {maxInputBytes} bytes.");
         }
 
         Span<byte> header = stackalloc byte[BinaryDataOffset];
@@ -297,6 +340,7 @@ public static class StlLoader
         Vector3 p1 = default;
         Vector3 p2 = default;
         int verticesInFacet = 0;
+        int lineNumber = 0;
 
         while (!span.IsEmpty)
         {
@@ -313,6 +357,7 @@ public static class StlLoader
                 span = span.Slice(lineEnd + 1);
             }
 
+            lineNumber++;
             line = line.Trim();
             if (line.IsEmpty)
             {
@@ -350,9 +395,11 @@ public static class StlLoader
             else if (StartsWithKeyword(line, "facet"))
             {
                 int normalIndex = line.IndexOf("normal".AsSpan(), StringComparison.OrdinalIgnoreCase);
-                if (normalIndex >= 0)
+                if (normalIndex >= 0 &&
+                    !TryParseVector3(line.Slice(normalIndex + "normal".Length), out facetNormal))
                 {
-                    TryParseVector3(line.Slice(normalIndex + "normal".Length), out facetNormal);
+                    throw new InvalidDataException(
+                        $"The ASCII STL contains an invalid facet normal on line {lineNumber}: '{line.ToString()}'.");
                 }
             }
         }

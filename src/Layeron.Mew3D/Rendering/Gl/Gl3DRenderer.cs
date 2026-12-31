@@ -157,6 +157,7 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
     }
 
     private readonly Dictionary<Mesh, GpuMesh> _meshes = new(ReferenceEqualityComparer.Instance);
+    private nint _context;
     private uint _program;
     private uint _backgroundProgram;
     private uint _vertexArray;
@@ -193,6 +194,7 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
             return;
         }
 
+        _context = GlContext.GetCurrentContext();
         Gl.EnsureInitialized();
 
         _program = BuildProgram(VertexShaderSource, FragmentShaderSource,
@@ -233,11 +235,18 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
 
         Gl.BindBuffer(Gl.GL_ARRAY_BUFFER, 0);
         Gl.BindVertexArray(0);
+
+        if (Gl.CheckError("Gl3DRenderer.Initialize") is { } glError)
+        {
+            throw new InvalidOperationException("Mew3D GL initialization failed: " + glError);
+        }
+
         _initialized = true;
     }
 
-    public uint CreateDepthAttachment(uint framebuffer, int width, int height, out bool complete)
+    public uint CreateDepthAttachment(uint framebuffer, int width, int height, out bool complete, out string? glError)
     {
+        EnsureContextCurrent();
         Gl.GenRenderbuffer(out uint renderbuffer);
         Gl.BindRenderbuffer(Gl.GL_RENDERBUFFER, renderbuffer);
         Gl.RenderbufferStorage(Gl.GL_RENDERBUFFER, Gl.GL_DEPTH_COMPONENT24, width, height);
@@ -245,6 +254,7 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
         Gl.BindFramebuffer(Gl.GL_FRAMEBUFFER, framebuffer);
         Gl.FramebufferRenderbuffer(Gl.GL_FRAMEBUFFER, Gl.GL_DEPTH_ATTACHMENT, Gl.GL_RENDERBUFFER, renderbuffer);
         complete = Gl.CheckFramebufferStatus(Gl.GL_FRAMEBUFFER) == Gl.GL_FRAMEBUFFER_COMPLETE;
+        glError = Gl.CheckError("Gl3DRenderer.CreateDepthAttachment");
 
         Gl.BindRenderbuffer(Gl.GL_RENDERBUFFER, 0);
         return renderbuffer;
@@ -252,6 +262,7 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
 
     public void DeleteDepthAttachment(uint framebuffer, uint renderbuffer)
     {
+        EnsureContextCurrent();
         if (framebuffer != 0)
         {
             Gl.BindFramebuffer(Gl.GL_FRAMEBUFFER, framebuffer);
@@ -278,6 +289,7 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
             throw new InvalidOperationException("The GL renderer has not been initialized.");
         }
 
+        EnsureContextCurrent();
         Vector3 background = MathUtil.ToVector3(scene.BackgroundBottom);
         Gl.Disable(Gl.GL_SCISSOR_TEST);
         Gl.Disable(Gl.GL_BLEND);
@@ -404,6 +416,11 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
 
         Gl.Disable(Gl.GL_CULL_FACE);
         Gl.RestoreMewVGState();
+
+        if (Gl.CheckError("Gl3DRenderer.Render") is { } glError)
+        {
+            throw new InvalidOperationException("Mew3D GL rendering failed: " + glError);
+        }
     }
 
     private void DrawBackground(Scene scene, bool flipY)
@@ -580,12 +597,20 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
         Gl.LinkProgram(program);
         Gl.DeleteShader(vertexShader);
         Gl.DeleteShader(fragmentShader);
+        string? glError = Gl.CheckError("Gl3DRenderer.LinkProgram");
 
         if (Gl.GetProgram(program, Gl.GL_LINK_STATUS) == 0)
         {
             string log = Gl.GetProgramInfoLog(program);
             Gl.DeleteProgram(program);
-            throw new InvalidOperationException("Mew3D shader program failed to link: " + log);
+            string detail = glError is null ? log : $"{log} ({glError})";
+            throw new InvalidOperationException("Mew3D shader program failed to link: " + detail);
+        }
+
+        if (glError is not null)
+        {
+            Gl.DeleteProgram(program);
+            throw new InvalidOperationException("Mew3D shader program linking reported an OpenGL error: " + glError);
         }
 
         return program;
@@ -596,14 +621,31 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
         uint shader = Gl.CreateShader(type);
         Gl.ShaderSource(shader, source);
         Gl.CompileShader(shader);
+        string? glError = Gl.CheckError("Gl3DRenderer.CompileShader");
         if (Gl.GetShader(shader, Gl.GL_COMPILE_STATUS) == 0)
         {
             string log = Gl.GetShaderInfoLog(shader);
             Gl.DeleteShader(shader);
-            throw new InvalidOperationException("Mew3D shader failed to compile: " + log);
+            string detail = glError is null ? log : $"{log} ({glError})";
+            throw new InvalidOperationException("Mew3D shader failed to compile: " + detail);
+        }
+
+        if (glError is not null)
+        {
+            Gl.DeleteShader(shader);
+            throw new InvalidOperationException("Mew3D shader compilation reported an OpenGL error: " + glError);
         }
 
         return shader;
+    }
+
+    private void EnsureContextCurrent()
+    {
+        if (_context != 0 && !GlContext.IsCurrent(_context))
+        {
+            throw new InvalidOperationException(
+                "The OpenGL context that owns the Mew3D renderer is not current on this thread.");
+        }
     }
 
     public void Dispose()
@@ -614,6 +656,19 @@ internal sealed unsafe class Gl3DRenderer : IDisposable
         }
 
         _disposed = true;
+
+        if (_context != 0 && !GlContext.IsCurrent(_context))
+        {
+            // Deleting names while another context is current could hit unrelated objects in that
+            // context; the owning context reclaims its objects when it is destroyed.
+            _meshes.Clear();
+            _vertexArray = 0;
+            _backgroundBuffer = 0;
+            _program = 0;
+            _backgroundProgram = 0;
+            _initialized = false;
+            return;
+        }
 
         foreach (GpuMesh mesh in _meshes.Values)
         {

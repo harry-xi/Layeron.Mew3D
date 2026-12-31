@@ -30,6 +30,12 @@ internal static unsafe partial class WglDxInterop
             return true;
         }
 
+        // WGL_NV_DX_interop availability is a property of the installed OpenGL driver. A driver
+        // that does not expose these entry points cannot start doing so while this process runs;
+        // updating the driver requires restarting the process (no hot-reload path is implemented).
+
+        // wglGetProcAddress resolves extension entry points in the context that is current on this
+        // thread, so callers must make their own WGL context current before calling LoadInterop.
         _dxOpenDevice = (delegate* unmanaged<nint, nint>)WglGetProcAddress("wglDXOpenDeviceNV");
         _dxCloseDevice = (delegate* unmanaged<nint, byte>)WglGetProcAddress("wglDXCloseDeviceNV");
         _dxRegisterObject = (delegate* unmanaged<nint, nint, uint, uint, uint, nint>)WglGetProcAddress("wglDXRegisterObjectNV");

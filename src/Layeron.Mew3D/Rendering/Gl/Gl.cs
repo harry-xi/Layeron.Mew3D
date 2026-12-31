@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -9,6 +11,7 @@ namespace Layeron.Mew3D;
 /// </summary>
 internal static unsafe class Gl
 {
+    public const uint GL_NO_ERROR = 0;
     public const uint GL_COLOR_BUFFER_BIT = 0x00004000;
     public const uint GL_DEPTH_BUFFER_BIT = 0x00000100;
     public const uint GL_DEPTH_TEST = 0x0B71;
@@ -79,6 +82,10 @@ internal static unsafe class Gl
     private static delegate* unmanaged<uint, int*, void> _glGetIntegerv;
     private static delegate* unmanaged<void> _glFinish;
     private static delegate* unmanaged<void> _glFlush;
+#if DEBUG
+    private static delegate* unmanaged<uint> _glGetError;
+    private static bool s_errorChecksEnabled = true;
+#endif
 
     private static delegate* unmanaged<uint, uint> _glCreateShader;
     private static delegate* unmanaged<uint, int, byte**, int*, void> _glShaderSource;
@@ -135,6 +142,75 @@ internal static unsafe class Gl
     public static bool IsInitialized => s_initialized;
 
     public static bool SupportsVertexArrays => _glGenVertexArrays != null && _glBindVertexArray != null;
+
+#if DEBUG
+    /// <summary>Gets or sets whether DEBUG builds query <c>glGetError</c> at key checkpoints.</summary>
+    public static bool ErrorChecksEnabled
+    {
+        get => s_errorChecksEnabled;
+        set => s_errorChecksEnabled = value;
+    }
+
+    /// <summary>Returns and clears the last OpenGL error (DEBUG only; Release always returns zero).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint GetError()
+    {
+        if (!s_errorChecksEnabled || _glGetError == null)
+        {
+            return GL_NO_ERROR;
+        }
+
+        // Drain queued errors and return the last non-zero one so a stale error is not reported
+        // again at the next checkpoint.
+        uint error = GL_NO_ERROR;
+        while (true)
+        {
+            uint next = _glGetError();
+            if (next == GL_NO_ERROR)
+            {
+                return error;
+            }
+
+            error = next;
+        }
+    }
+
+    /// <summary>
+    /// Checks <c>glGetError</c> at a key checkpoint and returns a diagnostic message when an error is
+    /// pending, otherwise null. DEBUG only; Release builds compile this to a constant null.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string? CheckError(string stage)
+    {
+        uint error = GetError();
+        if (error == GL_NO_ERROR)
+        {
+            return null;
+        }
+
+        string message = $"OpenGL error {DescribeError(error)} during {stage}.";
+        Debug.WriteLine("[Mew3D] " + message);
+        return message;
+    }
+
+    private static string DescribeError(uint error) => error switch
+    {
+        0x0500 => "GL_INVALID_ENUM (0x0500)",
+        0x0501 => "GL_INVALID_VALUE (0x0501)",
+        0x0502 => "GL_INVALID_OPERATION (0x0502)",
+        0x0503 => "GL_STACK_OVERFLOW (0x0503)",
+        0x0504 => "GL_STACK_UNDERFLOW (0x0504)",
+        0x0505 => "GL_OUT_OF_MEMORY (0x0505)",
+        0x0506 => "GL_INVALID_FRAMEBUFFER_OPERATION (0x0506)",
+        _ => $"0x{error:X4}",
+    };
+#else
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint GetError() => GL_NO_ERROR;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string? CheckError(string stage) => null;
+#endif
 
     public static void EnsureInitialized()
     {
@@ -198,6 +274,9 @@ internal static unsafe class Gl
         _glGetIntegerv = (delegate* unmanaged<uint, int*, void>)GetProc("glGetIntegerv");
         _glFinish = (delegate* unmanaged<void>)GetProc("glFinish");
         _glFlush = (delegate* unmanaged<void>)GetProc("glFlush");
+#if DEBUG
+        _glGetError = (delegate* unmanaged<uint>)GetProc("glGetError");
+#endif
 
         _glCreateShader = (delegate* unmanaged<uint, uint>)GetProc("glCreateShader");
         _glShaderSource = (delegate* unmanaged<uint, int, byte**, int*, void>)GetProc("glShaderSource");

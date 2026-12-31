@@ -5,21 +5,15 @@ namespace Layeron.Mew3D;
 /// <summary>Queries the desktop GL context owned by MewUI's MewVG backend.</summary>
 internal static class GlContext
 {
-    public static bool IsCurrent()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return WglGetCurrentContext() != 0;
-        }
+    public static bool IsCurrent() => GetCurrentContext() != 0;
 
-        if (OperatingSystem.IsLinux())
-        {
-            // GLX for window rendering, EGL for MewUI's surfaceless headless worker.
-            return TryGlxGetCurrentContext() != 0 || TryEglGetCurrentContext() != 0;
-        }
-
-        return false;
-    }
+    /// <summary>
+    /// Returns whether the current thread's OpenGL context is exactly <paramref name="expectedContext"/>.
+    /// Resource ownership must be checked against the context that created the objects, not just any
+    /// context being current, because a process can interleave several WGL contexts on one thread.
+    /// </summary>
+    public static bool IsCurrent(nint expectedContext)
+        => expectedContext != 0 && GetCurrentContext() == expectedContext;
 
     public static nint GetCurrentContext()
     {
@@ -30,6 +24,7 @@ internal static class GlContext
 
         if (OperatingSystem.IsLinux())
         {
+            // GLX for window rendering, EGL for MewUI's surfaceless headless worker.
             nint context = TryGlxGetCurrentContext();
             return context != 0 ? context : TryEglGetCurrentContext();
         }

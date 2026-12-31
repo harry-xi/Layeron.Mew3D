@@ -13,6 +13,7 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
     private IExternalWritableGpuSurface? _surface;
     private IImage? _image;
     private Gl3DRenderer? _renderer;
+    private nint _context;
     private uint _depthRenderbuffer;
     private GpuResourceAffinity? _affinity;
     private int _pixelWidth;
@@ -50,17 +51,31 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
 
         if (_surface is not null && _image is not null && pixelWidth == _pixelWidth && pixelHeight == _pixelHeight)
         {
+            if (!IsHostContextCurrent())
+            {
+                LastError = "The OpenGL context that created this Mew3D surface is not current on the render thread.";
+                return false;
+            }
+
             return true;
         }
 
-        ReleaseSurfaceResources();
-        SurfaceInvalidated = false;
-
-        if (!GlContext.IsCurrent())
+        nint currentContext = GlContext.GetCurrentContext();
+        if (currentContext == 0)
         {
             LastError = "No OpenGL context is current on the render thread.";
             return false;
         }
+
+        if (_context != 0 && currentContext != _context)
+        {
+            LastError = "A different OpenGL context is current on the render thread; this Mew3D host owns its resources in another context.";
+            return false;
+        }
+
+        ReleaseSurfaceResources();
+        SurfaceInvalidated = false;
+        _context = currentContext;
 
         IExternalWritableGpuSurface? surface = null;
         try
@@ -85,15 +100,36 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
                     throw new InvalidOperationException("The backend external-write scope did not expose a framebuffer.");
                 }
 
-                _renderer = new Gl3DRenderer();
-                _renderer.Initialize();
-                _depthRenderbuffer = _renderer.CreateDepthAttachment(framebuffer, pixelWidth, pixelHeight, out bool complete);
-                if (!complete)
+                if (_renderer is null)
                 {
-                    throw new InvalidOperationException("The backend framebuffer is incomplete after attaching a depth buffer.");
+                    var renderer = new Gl3DRenderer();
+                    try
+                    {
+                        renderer.Initialize();
+                    }
+                    catch
+                    {
+                        renderer.Dispose();
+                        throw;
+                    }
+
+                    _renderer = renderer;
+                }
+
+                _depthRenderbuffer = _renderer.CreateDepthAttachment(
+                    framebuffer, pixelWidth, pixelHeight, out bool complete, out string? glError);
+                if (glError is not null || !complete)
+                {
+                    throw new InvalidOperationException(
+                        glError ?? "The backend framebuffer is incomplete after attaching a depth buffer.");
                 }
 
                 _affinity = (scope as IGpuResourceAffinityProvider)?.Affinity;
+            }
+
+            if (Gl.CheckError("Gl3DHost.EnsureSurface") is { } surfaceError)
+            {
+                throw new InvalidOperationException(surfaceError);
             }
 
             _image = _factory.CreateImageView(surface);
@@ -112,6 +148,11 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
         {
             LastError = ex.Message;
             ReleaseSurfaceResources();
+            if (_renderer is null)
+            {
+                _context = 0;
+            }
+
             return false;
         }
     }
@@ -126,17 +167,30 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
 
         try
         {
+            if (!IsHostContextCurrent())
+            {
+                LastError = "The OpenGL context that owns this Mew3D surface is not current on the render thread.";
+                SurfaceInvalidated = true;
+                return null;
+            }
+
             using IExternalGpuWriteScope scope = _surface.BeginExternalWrite();
             GpuResourceAffinity? currentAffinity = (scope as IGpuResourceAffinityProvider)?.Affinity;
             if (_affinity is { } previous && currentAffinity is { } current && previous != current)
             {
                 SurfaceInvalidated = true;
+                LastError = "The GPU resource affinity changed; the Mew3D surface must be recreated.";
                 return null;
             }
 
             _affinity ??= currentAffinity;
             _renderer.Render(scene, pixelWidth, pixelHeight);
             scope.Flush();
+            if (Gl.CheckError("Gl3DHost.Paint") is { } glError)
+            {
+                throw new InvalidOperationException(glError);
+            }
+
             _surface.MarkExternalContentChanged();
             return _image;
         }
@@ -147,11 +201,14 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
         }
     }
 
+    private bool IsHostContextCurrent()
+        => _context != 0 ? GlContext.IsCurrent(_context) : GlContext.IsCurrent();
+
     private void ReleaseSurfaceResources()
     {
-        bool contextCurrent = GlContext.IsCurrent();
+        bool contextCurrent = IsHostContextCurrent();
 
-        if (_surface is not null && _renderer is not null)
+        if (_surface is not null && _renderer is not null && _depthRenderbuffer != 0)
         {
             if (contextCurrent)
             {
@@ -160,7 +217,6 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
                     using IExternalGpuWriteScope scope = _surface.BeginExternalWrite();
                     uint framebuffer = (uint)scope.NativeAlternateHandle;
                     _renderer.DeleteDepthAttachment(framebuffer, _depthRenderbuffer);
-                    _renderer.Dispose();
                 }
                 catch (Exception ex)
                 {
@@ -172,7 +228,6 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
         }
 
         _depthRenderbuffer = 0;
-        _renderer = null;
 
         _image?.Dispose();
         _image = null;
@@ -185,6 +240,29 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
         _affinity = null;
     }
 
+    private void DisposeRenderer()
+    {
+        if (_renderer is null)
+        {
+            return;
+        }
+
+        if (IsHostContextCurrent())
+        {
+            try
+            {
+                _renderer.Dispose();
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+            }
+        }
+
+        _renderer = null;
+        _context = 0;
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -194,5 +272,6 @@ internal sealed class Gl3DHost : IMew3DSurfaceHost
 
         _disposed = true;
         ReleaseSurfaceResources();
+        DisposeRenderer();
     }
 }

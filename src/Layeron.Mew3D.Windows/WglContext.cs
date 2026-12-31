@@ -25,6 +25,9 @@ internal sealed unsafe partial class WglContext : IDisposable
     public nint Hdc { get; }
     public nint Context { get; }
 
+    /// <summary>Gets whether this exact WGL context is current on the calling thread.</summary>
+    public bool IsCurrent => Context != 0 && WglGetCurrentContext() == Context;
+
     public static WglContext Create()
     {
         nint hwnd = CreateWindowExW(
@@ -89,7 +92,7 @@ internal sealed unsafe partial class WglContext : IDisposable
 
     public void MakeCurrent()
     {
-        if (WglGetCurrentContext() != Context)
+        if (!IsCurrent)
         {
             if (!WglMakeCurrent(Hdc, Context))
             {
@@ -105,7 +108,7 @@ internal sealed unsafe partial class WglContext : IDisposable
             return;
         }
 
-        if (WglGetCurrentContext() == Context)
+        if (IsCurrent)
         {
             if (_previousContext != 0)
             {

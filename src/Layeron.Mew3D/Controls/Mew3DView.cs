@@ -21,6 +21,12 @@ namespace Layeron.Mew3D;
 [UnsupportedOSPlatform("macos", "Mew3D has no macOS 3D surface host yet.")]
 public sealed class Mew3DView : FrameworkElement
 {
+    private const double DefaultWidth = 320;
+    private const double DefaultHeight = 240;
+    private const double OrbitDegreesPerPixel = 0.4;
+    private const double WheelZoomExponent = 0.12;
+    private const double MaxFrameDeltaSeconds = 1.0;
+
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastFrameTime;
 
@@ -111,8 +117,8 @@ public sealed class Mew3DView : FrameworkElement
     /// <summary>Measures as the available area, or a 320x240 default when no finite size is offered.</summary>
     protected override Size MeasureContent(Size availableSize)
     {
-        double width = double.IsFinite(availableSize.Width) ? availableSize.Width : 320;
-        double height = double.IsFinite(availableSize.Height) ? availableSize.Height : 240;
+        double width = double.IsFinite(availableSize.Width) ? availableSize.Width : DefaultWidth;
+        double height = double.IsFinite(availableSize.Height) ? availableSize.Height : DefaultHeight;
         return new Size(Math.Max(1, width), Math.Max(1, height));
     }
 
@@ -143,7 +149,7 @@ public sealed class Mew3DView : FrameworkElement
         double delta = _lastFrameTime <= 0 ? 0 : now - _lastFrameTime;
         _lastFrameTime = now;
 
-        if (delta < 0 || delta > 1.0)
+        if (delta < 0 || delta > MaxFrameDeltaSeconds)
         {
             delta = 0;
         }
@@ -263,8 +269,8 @@ public sealed class Mew3DView : FrameworkElement
         _lastPointer = position;
 
         Camera camera = Scene.Camera;
-        camera.OrbitYaw -= (float)(dx * 0.4);
-        camera.OrbitPitch = Math.Clamp(camera.OrbitPitch + (float)(dy * 0.4), -89f, 89f);
+        camera.OrbitYaw -= (float)(dx * OrbitDegreesPerPixel);
+        camera.OrbitPitch = Math.Clamp(camera.OrbitPitch + (float)(dy * OrbitDegreesPerPixel), -89f, 89f);
         camera.ApplyOrbit();
         e.Handled = true;
         InvalidateVisual();
@@ -295,7 +301,7 @@ public sealed class Mew3DView : FrameworkElement
 
         EnsureOrbitInitialized();
         Camera camera = Scene.Camera;
-        float factor = MathF.Exp((float)(-e.Delta.Y * 0.12));
+        float factor = MathF.Exp((float)(-e.Delta.Y * WheelZoomExponent));
         camera.Zoom(factor);
         e.Handled = true;
         InvalidateVisual();

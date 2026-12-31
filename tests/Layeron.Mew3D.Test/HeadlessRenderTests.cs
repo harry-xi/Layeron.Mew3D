@@ -147,6 +147,42 @@ public sealed class HeadlessRenderTests
         AssertCentralObject(second);
     }
 
+    [TestMethod]
+    public void Resize_KeepsRendererAndReleasedCpuMeshBuffers()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+        {
+            Assert.Inconclusive("The offscreen GPU host is tested on Windows and Linux.");
+        }
+
+        Mesh mesh = MeshPrimitives.CreateCube(1.8f);
+        mesh.ReleaseCpuDataAfterUpload = true;
+        var gpu = CreateView(CreateScene(mesh, new Vector3(1f, 0.25f, 0.1f)));
+        try
+        {
+            gpu.Session.RunJobs();
+            HeadlessFrame first = gpu.Session.Run(gpu.Window.CaptureFrame);
+
+            StringAssert.StartsWith(gpu.View.PathDescription, "GPU zero-copy", gpu.View.PathDescription);
+            AssertCentralObject(first);
+            Assert.IsTrue(mesh.CpuDataReleased, "the renderer should release CPU data after the first upload");
+
+            gpu.Session.Run(() => gpu.Window.WindowSize = WindowSize.Fixed(400, 300));
+            gpu.Session.RunJobs();
+            HeadlessFrame second = gpu.Session.Run(gpu.Window.CaptureFrame);
+
+            Assert.AreEqual(400, second.Width);
+            Assert.AreEqual(300, second.Height);
+            StringAssert.StartsWith(gpu.View.PathDescription, "GPU zero-copy", gpu.View.PathDescription);
+            AssertCentralObject(second);
+            Assert.IsTrue(mesh.CpuDataReleased, "the resize must reuse the uploaded GPU buffers");
+        }
+        finally
+        {
+            gpu.Session.Dispose();
+        }
+    }
+
     private static void AssertCentralObject(HeadlessFrame frame)
     {
         Color corner = frame.GetPixel(3, 3);

@@ -200,6 +200,76 @@ public sealed class StlLoaderTests
         Assert.ThrowsExactly<InvalidDataException>(() => StlLoader.Load(stl));
     }
 
+    [TestMethod]
+    public void Stream_ExceedingConfiguredLimit_IsRejected()
+    {
+        const string stl = """
+            solid test
+              facet normal 0 0 1
+                outer loop
+                  vertex 0 0 0
+                  vertex 1 0 0
+                  vertex 0 1 0
+                endloop
+              endfacet
+            endsolid test
+            """;
+        byte[] data = Encoding.UTF8.GetBytes(stl);
+        var options = new StlLoadOptions { MaxInputBytes = 32 };
+
+        using var seekable = new MemoryStream(data);
+        Assert.ThrowsExactly<InvalidDataException>(() => StlLoader.Load(seekable, options));
+
+        using var forwardOnly = new ForwardOnlyStream(data);
+        Assert.ThrowsExactly<InvalidDataException>(() => StlLoader.Load(forwardOnly, options));
+    }
+
+    [TestMethod]
+    public void DefaultOptions_UseOneGiBInputLimit()
+    {
+        Assert.AreEqual(StlLoader.DefaultMaxInputBytes, new StlLoadOptions().MaxInputBytes);
+        Assert.AreEqual(1024L * 1024 * 1024, new StlLoadOptions().MaxInputBytes);
+    }
+
+    [TestMethod]
+    public void Ascii_InvalidFacetNormal_ThrowsWithLineNumber()
+    {
+        const string stl = """
+            solid broken
+              facet normal 0 0 nope
+                outer loop
+                  vertex 0 0 0
+                  vertex 1 0 0
+                  vertex 0 1 0
+                endloop
+              endfacet
+            endsolid broken
+            """;
+
+        InvalidDataException ex = Assert.ThrowsExactly<InvalidDataException>(
+            () => StlLoader.Load(Encoding.UTF8.GetBytes(stl)));
+        StringAssert.Contains(ex.Message, "facet normal");
+        StringAssert.Contains(ex.Message, "line 2");
+    }
+
+    [TestMethod]
+    public void Ascii_MissingFacetNormalComponent_Throws()
+    {
+        const string stl = """
+            solid broken
+              facet normal 0 0
+                outer loop
+                  vertex 0 0 0
+                  vertex 1 0 0
+                  vertex 0 1 0
+                endloop
+              endfacet
+            endsolid broken
+            """;
+
+        Assert.ThrowsExactly<InvalidDataException>(() => StlLoader.Load(Encoding.UTF8.GetBytes(stl)));
+    }
+
     private static byte[] CreateBinaryStl(Vector3 normal, Vector3 p0, Vector3 p1, Vector3 p2, string? header = null)
     {
         using var stream = new MemoryStream();
